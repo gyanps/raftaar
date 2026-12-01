@@ -124,6 +124,57 @@ class LiveState:
         }
         return self.summary
 
+    def next_buses(self, stops, now: float | None = None, limit: int = 8, horizon_s: float = 2700.0) -> list[dict]:
+        """Buses now on their way to any of the given stops, soonest first.
+
+        A bus counts when it is being followed along a route that serves the stop and has not reached it yet.
+        Its time to the stop is the model's time for the road left, at this hour, with the live multipliers:
+        the rest of the stretch it is on, then every stretch and stop in between."""
+        from ..planner import raptor
+
+        now = time.time() if now is None else now
+        net = self.net
+        if not hasattr(self, "_at_stop"):                      # stop -> [(pattern, position)], built once
+            at: dict[int, list[tuple[int, int]]] = {}
+            pat = np.repeat(np.arange(net.n_patterns), np.diff(net.ps_off))
+            for row, (s, p) in enumerate(zip(net.ps_stop.tolist(), pat.tolist())):
+                at.setdefault(s, []).append((p, row - int(net.ps_off[p])))
+            self._at_stop = at
+            self._ps_stop = net.ps_stop.astype(np.int64)
+            self._ps_seg = net.ps_seg.astype(np.int64)
+        want: dict[int, tuple[int, int]] = {}                   # pattern -> (position of the stop, stop)
+        for s in stops:
+            for p, k in self._at_stop.get(int(s), ()):
+                want.setdefault(p, (k, int(s)))
+        dtp = int(daytype(now))
+        runs, dwells = self.model.runs.est, self.model.dwells.est
+        lf, edges = self.factors, blend.HORIZON_EDGES_S
+        out = []
+        for vid, (p, chain) in self.on_trip.items():
+            if p not in want or vid not in self.last:
+                continue
+            k, s = want[p]
+            lo = int(net.ps_off[p])
+            target = net.ps_chain[lo + k] - net.ps_zb[lo + k]
+            if chain >= target:
+                continue                                        # already at the stop or past it
+            j = int(np.searchsorted(net.ps_chain[lo:lo + k + 1] - net.ps_zb[lo:lo + k + 1], chain, side="right"))   # next stop ahead
+            eta = 0.0
+            if j >= 1:
+                whole = raptor.ride_seconds(runs, dwells, net.ps_off, self._ps_stop, self._ps_seg, net.ps_run_m, p, j - 1, j, now, dtp, lf, edges, now)
+                left = (net.ps_chain[lo + j] - net.ps_zb[lo + j]) - chain
+                eta += whole * min(1.0, max(0.0, left / max(float(net.ps_run_m[lo + j - 1]), 1.0)))
+            if j < k:
+                eta += float(dwells[self._ps_stop[lo + j], dtp, int(((now + IST_OFFSET_S) % 86400) // 1800)])
+                eta += raptor.ride_seconds(runs, dwells, net.ps_off, self._ps_stop, self._ps_seg, net.ps_run_m, p, j, k, now + eta, dtp, lf, edges, now)
+            eta = max(0.0, eta - (now - self.last[vid][0]))     # the bus has kept moving since its last position
+            if eta <= horizon_s:
+                out.append({"route": net.pat_name[p], "towards": (net.pat_desc[p] or "").split(" to ")[-1], "minutes": round(eta / 60, 1),
+                            "stops_away": k - j + 1 if j <= k else 0, "bus": vid, "stop": net.stop_name[s],
+                            "position_age_s": int(now - self.last[vid][0])})
+        out.sort(key=lambda r: r["minutes"])
+        return out[:limit]
+
     def vehicles(self, now: float | None = None) -> list[list]:
         """[id, lat, lng, route name or '', seconds since its last fix, on a matched trip] for buses heard from recently."""
         now = time.time() if now is None else now

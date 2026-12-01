@@ -40,6 +40,9 @@ shutil.copytree(ROOT / "artifacts" / "gtfs", art / "gtfs")
 shutil.copytree(ROOT / "artifacts" / "model", art / "model")
 for name in ("planner.npz", "planner_summary.json", "backtest.json", "match_stats.json", "reduce_stats.json"):
     shutil.copy(ROOT / "artifacts" / name, art / name)
+for name in ("metro.npz", "metro_summary.json"):          # only when 'make metro' has been run
+    if (ROOT / "artifacts" / name).exists():
+        shutil.copy(ROOT / "artifacts" / name, art / name)
 (OUT / "README.md").write_text(SPACE_README)
 size = sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file())
 print(f"dist/space ready: {sum(1 for p in OUT.rglob('*') if p.is_file())} files, {size / 1e6:.1f} MB")

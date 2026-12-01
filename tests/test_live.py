@@ -37,3 +37,35 @@ def test_breaker_opens_after_three_quick_failures_and_closes_later():
         b.fail(t)
     assert not b.allow(30)
     assert b.allow(20 + 601)
+
+
+def test_a_bus_on_its_way_to_a_stop_is_listed_with_a_time_and_one_past_it_is_not():
+    import pytest
+
+    from raftaar.config import ART
+
+    if not (ART / "model" / "runs.npz").exists() or not (ART / "model" / "live_weights.npy").exists():
+        pytest.skip("run 'make all' or 'make demo' first")
+    from raftaar.calendar import epoch_ist
+    from raftaar.live.state import LiveState
+    from raftaar.model.traveltime import TravelTimeModel
+    from raftaar.store import Network
+
+    net = Network()
+    state = LiveState(net, TravelTimeModel.load(net), np.load(ART / "model" / "live_weights.npy"), np.load(ART / "model" / "live_centre.npy"))
+    now = epoch_ist(2026, 12, 2, 10, 0)
+    p = next(int(q) for q in np.flatnonzero(net.pat_monotone) if net.ps_off[q + 1] - net.ps_off[q] >= 12
+             and len(set(net.ps_stop[net.ps_off[q]:net.ps_off[q + 1]].tolist())) == net.ps_off[q + 1] - net.ps_off[q])
+    lo = int(net.ps_off[p])
+    just_past_stop_2 = float(net.ps_chain[lo + 2] + net.ps_za[lo + 2] + 5.0)
+    state.on_trip["BUS1"] = (p, just_past_stop_2)
+    state.last["BUS1"] = (int(now), 28.6, 77.2, int(net.pat_route[p]))
+    near, far = int(net.ps_stop[lo + 6]), int(net.ps_stop[lo + 9])
+    a = [b for b in state.next_buses([near], now) if b["bus"] == "BUS1"]
+    b = [b for b in state.next_buses([far], now) if b["bus"] == "BUS1"]
+    assert len(a) == 1 and a[0]["stops_away"] == 4 and a[0]["route"] == net.pat_name[p]
+    assert 0 < a[0]["minutes"] < b[0]["minutes"]                       # further along the route takes longer
+    assert not [x for x in state.next_buses([int(net.ps_stop[lo + 1])], now) if x["bus"] == "BUS1"]   # already behind the bus
+    state.last["BUS1"] = (int(now) - 120, 28.6, 77.2, int(net.pat_route[p]))
+    older = [x for x in state.next_buses([near], now) if x["bus"] == "BUS1"][0]
+    assert older["minutes"] == pytest.approx(max(0.0, a[0]["minutes"] - 2.0), abs=0.11)   # a two-minute-old position: two minutes closer

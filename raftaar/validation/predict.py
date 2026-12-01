@@ -151,7 +151,8 @@ def actual_column(headers: list[str], rows: list[dict]) -> tuple[str, float] | N
 
 
 class Scorer:
-    def __init__(self, journeys: bool = True):
+    def __init__(self, journeys: bool = True, metro: bool = False):
+        self.metro = metro
         self.net = Network()
         self.model = TravelTimeModel.load(self.net)
         self.planner = Planner(self.net, self.model)
@@ -301,13 +302,15 @@ class Scorer:
         if ride_note:
             notes.append(ride_note)
         if self.journeys:
-            res = self.planner.plan(o["coords"], d["coords"], when, 1)
+            res = self.planner.plan(o["coords"], d["coords"], when, 1, metro=self.metro)
             if res["options"]:
                 best = res["options"][0]
                 out.update(door_to_door_min=best["duration_min"], door_to_door_low_min=best["range_min"][0],
                            door_to_door_high_min=best["range_min"][1], walk_min=best["walk_min"], wait_min=best["wait_min"],
-                           ride_min=best["ride_min"], buses=best["buses"], journey=best["summary"],
+                           ride_min=best["ride_min"], buses=best["buses"] - best.get("metro_rides", 0), journey=best["summary"],
                            timetable_door_to_door_min=best.get("timetable_duration_min", ""))
+                if self.metro:
+                    out["metro_rides"] = best.get("metro_rides", 0)
             else:
                 notes.append("no journey found")
         out["note"] = "; ".join(notes)
@@ -359,13 +362,15 @@ def main(argv=None) -> int:
     ap.add_argument("--actual-is", choices=("door", "ride"), default="door",
                     help="what an observed-time column measures: the whole door-to-door journey (default) or time on one bus")
     ap.add_argument("--no-journeys", action="store_true", help="skip the door-to-door planner: bus ride only (implies --actual-is ride)")
+    ap.add_argument("--metro", action="store_true",
+                    help="let the door-to-door journey use the metro too (needs 'make metro'); the bus-ride columns do not change")
     args = ap.parse_args(argv)
     if args.no_journeys:
         args.actual_is = "ride"
 
     names, raw = read_cases(args.cases)
     keyed = [{header(k): v for k, v in r.items() if k is not None} for r in raw]
-    scorer = Scorer(journeys=not args.no_journeys)
+    scorer = Scorer(journeys=not args.no_journeys, metro=args.metro)
     act = actual_column([header(n) for n in names], keyed)
     results, actual_min = [], []
     for r in keyed:
@@ -381,7 +386,8 @@ def main(argv=None) -> int:
         results.append(res)
         actual_min.append(a)
 
-    extra = NEW_COLUMNS[:-1] + (["actual_min", "error_min"] if act else []) + ["note"]
+    cols = [c for n in NEW_COLUMNS[:-1] for c in ([n, "metro_rides"] if n == "buses" and args.metro else [n])]
+    extra = cols + (["actual_min", "error_min"] if act else []) + ["note"]
     taken = set(names)
     out_names = {c: ("pred_" + c if c in taken else c) for c in extra}
     out = args.out or args.cases.with_suffix(".predictions.csv")

@@ -64,6 +64,8 @@ The weights are not chosen by hand. They are fitted on past days by asking how w
 
 **Running live.** The server polls the Transport Stack GTFS-Realtime vehicle-positions feed every 30 seconds (about 5,600 buses per poll, with the same vehicle ids, route ids and trip-id format as the October archive). Each bus keeps a rolling 90 minutes of positions, and once a minute the same matcher that built the history runs on that window to produce fresh stop-to-stop runs. A trip leaving within 10 minutes of now is answered in live mode; anything else, and everything while the feed is down or still warming up, is answered by the typical-day model, and the response says which. Two guards: live estimates are held back for the first 25 minutes after start-up, because the first buses to complete a run are the fast ones and an early average reads "faster than usual"; and a feed that fails three times in three minutes is left alone for ten.
 
+**Next buses at a stop.** The same live state answers "which buses are on their way here": every bus being followed along a route that serves the stop and has not reached it, with the model's time for the road it still has to cover (the rest of its current stretch, then each stretch and stop in between, at this hour, with the live multipliers), less the age of its last position. A journey leaving now shows these for each boarding stop. Buses that cannot be followed along a route are not listed, so the list can be short of the truth; it is never a timetable guess.
+
 ## 7. The journey planner
 
 A round-based search (in the style of RAPTOR) over route patterns: round k finds the earliest expected arrival at every stop using exactly k buses, up to three.
@@ -76,13 +78,23 @@ A round-based search (in the style of RAPTOR) over route patterns: round k finds
 
 A query typically takes about 100 ms (95% of random stop-to-stop queries under 300 ms).
 
+**The metro, as a second mode (build sprint).** Asked with `metro=true`, the same search also rides the Delhi Metro. Nothing is learned for it: the metro keeps to its timetable, so the static metro GTFS is read as it is (`raftaar/pipeline/metro.py`) and laid over the bus arrays (`raftaar/planner/metro.py`).
+
+- Each (station, line) is a platform and is treated as one more stop; each ordered list of stations on a line is one more pattern; each station-to-station hop is one more stretch whose time is the timetable's, the same at every hour and never changed by live bus data.
+- Trains come evenly, so the wait is half the gap between trains (buses: the measured 0.88).
+- Getting from the street to a platform costs 4 minutes on top of the walk, platform to street 2 minutes, and changing lines inside a station 4 minutes. These three are assumptions, not measurements. Bus stops within 500 m of a station are linked to it.
+- With the metro on, one more ride is allowed (four in all), so that bus, metro, metro, bus is possible.
+- Buses alone remain the default, and a bus-only question gets exactly the same answer whether or not the metro is loaded (a test checks this), so every accuracy figure in this note and in VALIDATION.md still describes the bus model.
+
 ## 8. Assumptions and limits
 
 - One month of data, October 2026, with two public holidays and the run-up to Diwali; the last weekend was slower than earlier ones. Seasonal effects are not modelled.
 - GTFS shapes are treated as the road. Where buses consistently take a different road, those stretches have no observations and fall back to the city average.
 - It is unknown what share of the fleet reports GPS. If some buses do not, real frequencies are higher than counted and waits shorter.
 - 1,272 patterns were seen fewer than twice per weekday in the GPS. They are offered at the timetable's frequency scaled by the observed ratio (0.49) and flagged in the answer.
-- Walking uses straight lines, not the street network; fares, crowding and the metro are not included.
+- Walking uses straight lines, not the street network; fares and crowding are not included.
+- The metro timetable is the portal's "Delhi Metro: Static Data" (262 stations, 11 lines, files dated 2023), so stations and extensions opened since are missing and some names are older ones (Huda City Centre).
+- Metro times are the timetable's and were not checked against real trains; the time to get into, out of and across a station is assumed (4, 2 and 4 minutes), the same at every station.
 - The flat grid distorts east-west distances by up to 1% at the far northern end of the network.
 - The estimate is the typical (median) trip; the slow tail is expressed in the range, not in the headline figure.
 - Live sampling is one position per bus every 30 seconds (the archive has one every 10), so live stop times are a little coarser than historical ones.

@@ -2,12 +2,14 @@
 #   make all      everything below, in order (about 15 minutes on a laptop, about 12 GB of free disk)
 #   make demo     skip the data: download the fitted model (32 MB) instead, then 'make serve'
 #   make serve    the API and the map at http://localhost:8000
-#   make predict CASES=cases.csv    score a file of test trips -> cases.predictions.csv
+#   make predict CASES=cases.csv    score a file of test trips -> cases.predictions.csv (METRO=1: journeys may use the metro)
+#   make metro    add the Delhi Metro to the planner (unzip the metro GTFS into data/metro_gtfs first)
+#   make record   keep the live feed on disk (data/live), to score the model on days it has never seen
 PORT ?= 8000
 WORKERS ?= 6
 CASES ?= validation/sample_cases.csv
 
-.PHONY: all demo setup gtfs reduce match model planner backtest predict test serve shots
+.PHONY: all demo setup gtfs reduce match model planner backtest predict metro record test serve shots
 
 all: setup gtfs reduce match model planner backtest
 
@@ -36,7 +38,13 @@ backtest:        ## train on 1-24 Oct, test on 25-31 Oct -> artifacts/backtest.m
 	uv run python -m raftaar.validation.backtest --train 1-24 --test 25-31
 
 predict:         ## score a file of test trips (CSV or JSON): make predict CASES=cases.csv -> cases.predictions.csv
-	uv run python -m raftaar.validation.predict $(CASES)
+	uv run python -m raftaar.validation.predict $(CASES) $(if $(METRO),--metro)
+
+metro:           ## Delhi Metro static GTFS (data/metro_gtfs/*.txt) -> lines, platforms, trains per hour (artifacts/metro.npz)
+	uv run python -m raftaar.pipeline.metro
+
+record:          ## the live feed -> data/live/fixes_YYYY_MM_DD/*.parquet until stopped; keeps the Mac awake while it runs
+	caffeinate -is uv run python -m raftaar.live.record
 
 test:
 	uv run pytest -q

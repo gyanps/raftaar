@@ -17,7 +17,7 @@ def norm(s: str) -> str:
 
 
 class Places:
-    def __init__(self, net: Network, patterns_at_stop: np.ndarray):
+    def __init__(self, net: Network, patterns_at_stop: np.ndarray, metro=None):
         by_name: dict[str, list[int]] = defaultdict(list)
         for i, name in enumerate(net.stop_name):
             by_name[norm(name)].append(i)
@@ -34,6 +34,18 @@ class Places:
                     "lat": round(float(np.mean(net.stop_lat[group])), 6), "lng": round(float(np.mean(net.stop_lng[group])), 6),
                     "stops": len(group), "routes": int(patterns_at_stop[group].sum()),
                 })
+        if metro is not None:            # one entry per station, found by its name with or without the word "metro"
+            seen = set()
+            for i, name in enumerate(metro.node_name):
+                if metro.node_station[i] in seen:
+                    continue
+                seen.add(int(metro.node_station[i]))
+                key = norm(name + " metro station")
+                if "sec" in key.split():                 # the metro feed writes "Noida Sec -18"; people type "sector"
+                    key += " sector"
+                self.items.append({"name": name + " Metro Station", "key": key, "words": key.split(),
+                                   "lat": round(float(metro.node_lat[i]), 6), "lng": round(float(metro.node_lng[i]), 6),
+                                   "stops": 1, "routes": 150})        # ranked like a major bus stop
         self.vocab = sorted({w for it in self.items for w in it["words"] if len(w) > 2})
 
     def search(self, q: str, limit: int = 8, _retry: bool = False) -> list[dict]:

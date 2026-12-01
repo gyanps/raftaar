@@ -155,13 +155,16 @@ function fromLink() {
     const [h, m] = q.get('time').split(':').map(Number);
     $('tslider').value = h * 2 + (m >= 30 ? 1 : 0);
   }
+  if (q.get('metro') === '0') $('metro').checked = false;
   if (q.get('from') && q.get('to')) { $('from').value = q.get('from'); $('to').value = q.get('to'); plan(); }
   if (q.get('tab')) document.querySelector('.tabs [data-tab="' + q.get('tab') + '"]')?.click();
 }
 
 // ---------------------------------------------------------------- planning
 const place = (k) => (state.picked[k] ? state.picked[k].lat + ',' + state.picked[k].lng : $(k).value.trim());
-const when = (time) => (state.day === 'now' ? { depart: 'now' } : { depart: time || $('time').value, day: state.day });
+const when = (time) => ({ ...(state.day === 'now' ? { depart: 'now' } : { depart: time || $('time').value, day: state.day }),
+  ...(!$('metroRow').hidden && $('metro').checked ? { metro: true } : {}) });
+$('metro').onchange = () => plan();
 
 async function plan() {
   if (!$('from').value.trim() || !$('to').value.trim()) return;
@@ -192,24 +195,33 @@ async function plan() {
 function renderOptions() {
   const p = state.plan;
   $('options').innerHTML = p.options.map((o, i) => {
-    const buses = o.legs.filter((l) => l.mode === 'bus');
+    const buses = o.legs.filter((l) => l.mode !== 'walk');           // every ride: bus or metro
+    const nMetro = o.metro_rides || 0, nBus = o.buses - nMetro;
+    const count = [nBus ? nBus + (nBus > 1 ? ' buses' : ' bus') : '', nMetro ? nMetro + ' metro' : ''].filter(Boolean).join(' + ') || 'on foot';
     const strip = o.legs.map((l) => l.mode === 'walk'
       ? '<i class="walk" style="flex:' + l.minutes + '"></i>'
       : '<i class="wait" style="flex:' + l.wait_min + '"></i><i class="ride" style="flex:' + l.ride_min + '"></i>').join('');
-    const pills = buses.map((l) => '<span class="pill">' + esc(l.lines[0].route) + '</span>' + (l.lines.length > 1 ? '<span class="pill more">+' + (l.lines.length - 1) + '</span>' : '')).join('<span class="arrow">›</span>') || '<span class="pill more">Walk</span>';
+    const pills = buses.map((l) => '<span class="pill"' + (l.mode === 'metro' ? ' style="background:' + esc(l.lines[0].colour) + '"' : '') + '>' + esc(l.lines[0].route) + '</span>' + (l.lines.length > 1 ? '<span class="pill more">+' + (l.lines.length - 1) + '</span>' : '')).join('<span class="arrow">›</span>') || '<span class="pill more">Walk</span>';
     const delay = o.traffic_delay_min >= 3
       ? '<span class="chip slow">+' + Math.round(o.traffic_delay_min) + ' min from traffic</span>'
       : (o.buses ? '<span class="chip ok">roads clear</span>' : '');
     const tt = o.buses ? '<span class="chip">timetable says ' + mins(o.timetable_duration_min) + '</span>' : '';
+    const metroStep = (l) => '<div class="step bus"><span class="ic" style="background:' + esc(l.lines[0].colour) + '">🚇</span><div>Board the <b>' + esc(l.lines[0].route) + '</b> at <b>' + esc(l.board.name) + '</b> around ' + l.board_at
+      + '<small>Towards ' + l.lines.map((x) => esc(x.towards)).join(' or ') + ' · a train about every ' + Math.max(1, Math.round(60 / l.lines.reduce((s, x) => s + x.trains_per_hour, 0))) + ' min · wait ~' + mins(l.wait_min) + '</small>'
+      + '<small>Ride ' + l.stops + ' stations, ' + l.distance_km + ' km: <b>' + mins(l.ride_min) + '</b> by the metro timetable, the same at every hour.</small>'
+      + 'Get off at <b>' + esc(l.alight.name) + '</b> around ' + l.alight_at + '</div></div>';
+    const walkNote = (l) => (l.to.line && !l.from.line ? ', and into the station' : l.from.line && !l.to.line ? ', from the platform' : l.from.line && l.to.line ? ' between platforms' : '');
     const steps = o.legs.map((l) => l.mode === 'walk'
-      ? '<div class="step"><span class="ic">🚶</span><div>Walk ' + l.distance_m + ' m to ' + esc(l.to.name) + '<small>' + mins(l.minutes) + '</small></div></div>'
+      ? '<div class="step"><span class="ic">🚶</span><div>Walk ' + l.distance_m + ' m to ' + esc(l.to.name) + (l.to.line ? ' (' + esc(l.to.line) + ')' : '') + '<small>' + mins(l.minutes) + walkNote(l) + '</small></div></div>'
+      : l.mode === 'metro' ? metroStep(l)
       : '<div class="step bus"><span class="ic">🚌</span><div>Board at <b>' + esc(l.board.name) + '</b> around ' + l.board_at
         + '<small>Take ' + l.lines.slice(0, 5).map((x) => '<b>' + esc(x.route) + '</b>').join(', ') + (l.lines.length > 5 ? ' or ' + (l.lines.length - 5) + ' more' : '')
         + ', whichever comes first · a bus about every ' + Math.max(1, Math.round(60 / l.lines.reduce((s, x) => s + x.buses_per_hour, 0))) + ' min · wait ~' + mins(l.wait_min) + '</small>'
         + '<small>Ride ' + l.stops + ' stops, ' + l.distance_km + ' km: <b>' + mins(l.ride_min) + '</b> (usually ' + Math.round(l.ride_range_min[0]) + '–' + Math.round(l.ride_range_min[1]) + '). At ' + l.quiet_at + ' the same ride takes ' + mins(l.ride_quiet_min) + '; the timetable says ' + mins(l.ride_timetable_min) + '.</small>'
+        + (l.next_buses?.length ? '<small><span class="live-dot"></span>On the way now: ' + l.next_buses.map((b) => '<b>' + esc(b.route) + '</b> in ' + Math.max(1, Math.round(b.minutes)) + ' min').join(' · ') + '</small>' : '')
         + 'Get off at <b>' + esc(l.alight.name) + '</b> around ' + l.alight_at + '</div></div>').join('');
     return '<div class="opt ' + (i === state.selected ? 'on' : '') + '" data-i="' + i + '">'
-      + '<div class="opt-head"><b>' + mins(o.duration_min) + '<small>' + Math.round(o.range_min[0]) + '–' + Math.round(o.range_min[1]) + '</small></b><span>arrive ' + o.arrive + '<br>' + (o.buses ? o.buses + (o.buses > 1 ? ' buses' : ' bus') : 'on foot') + '</span></div>'
+      + '<div class="opt-head"><b>' + mins(o.duration_min) + '<small>' + Math.round(o.range_min[0]) + '–' + Math.round(o.range_min[1]) + '</small></b><span>arrive ' + o.arrive + '<br>' + count + '</span></div>'
       + '<div class="strip">' + strip + '</div><div class="pills">' + pills + '</div>'
       + '<div class="facts"><span class="chip">walk ' + mins(o.walk_min) + '</span>' + (o.buses ? '<span class="chip">wait ' + mins(o.wait_min) + '</span><span class="chip">ride ' + mins(o.ride_min) + '</span>' : '') + delay + tt + '</div>'
       + '<div class="steps">' + steps + '</div></div>';
@@ -240,10 +252,10 @@ function drawOption(fit) {
   let n = 0;
   const bounds = new maplibregl.LngLatBounds();
   for (const l of o?.legs || []) {
-    if (l.mode === 'bus') {
+    if (l.mode !== 'walk') {
       const coords = line(l.polyline);
       coords.forEach((c) => bounds.extend(c));
-      ride.push({ type: 'Feature', properties: { color: colors[n++ % 3] }, geometry: { type: 'LineString', coordinates: coords } });
+      ride.push({ type: 'Feature', properties: { color: l.mode === 'metro' ? l.lines[0].colour : colors[n++ % 3] }, geometry: { type: 'LineString', coordinates: coords } });
       marker('stop', '', l.board.lat, l.board.lng, 'Board: ' + l.board.name);
       marker('stop', '', l.alight.lat, l.alight.lng, 'Get off: ' + l.alight.name);
     } else {
@@ -397,4 +409,5 @@ async function loadAccuracy() {
   $('accuracy').dataset.done = '1';
 }
 
-fromLink();   // last, once everything above exists
+// The metro switch appears only when the metro timetable has been built into this copy.
+api('/api/about').then((a) => { $('metroRow').hidden = !a.metro; }).catch(() => {}).finally(fromLink);   // last, once everything above exists

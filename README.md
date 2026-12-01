@@ -66,6 +66,25 @@ make test
 | `make planner` | Counts how often each route really runs; finds stops within walking distance of each other | 5 s |
 | `make backtest` | Trains on 1 to 24 October, tests on 25 to 31 October | 1 min |
 
+### Optional: add the metro
+
+Download "Delhi Metro: Static Data" from the Transport Stack portal, unzip it into `data/metro_gtfs/`, then:
+
+```bash
+make metro          # metro timetable -> lines, platforms, trains per hour (artifacts/metro.npz), a few seconds
+make serve          # the map now has a switch "Also use the metro"; the API takes metro=true
+```
+
+Buses alone stay the default everywhere, and bus answers do not change when the metro is added.
+
+### Optional: record the live feed
+
+```bash
+make record         # every 30 s, the live position of every bus -> data/live/fixes_YYYY_MM_DD/*.parquet, until stopped
+```
+
+The files have the same columns as the October fixes, so the model can be scored on days it has never seen.
+
 ## The API
 
 ```
@@ -78,7 +97,8 @@ Each option lists the walk to the first stop, where to board, every route worth 
 
 | Endpoint | Returns |
 |---|---|
-| `/api/journeys` | Journey options between two places |
+| `/api/journeys` | Journey options between two places (`metro=true` also rides the metro; a trip leaving now lists the buses on their way to each boarding stop) |
+| `/api/stops/next?stop=` | Buses the live feed shows on their way to a stop right now, with minutes to arrival |
 | `/api/traveltime` | The direct bus ride between two stops for every half-hour of a day, with a range |
 | `/api/traffic` | Bus speed on every stretch for each half-hour of a typical day |
 | `/api/segments` | The geometry of every stretch |

@@ -52,6 +52,9 @@ form { display: grid; grid-template-columns: 1fr 34px; gap: 8px; align-items: ce
 .when .seg { flex: 1; }
 .when input { border: 0; border-radius: 11px; padding: 0 10px; background: var(--field); color: var(--ink); font: inherit; font-variant-numeric: tabular-nums; }
 .when input:disabled { color: var(--ink-2); opacity: 0.6; }      /* "Now": the present time, not editable */
+.metro-row { grid-column: 1 / -1; display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--ink-2); cursor: pointer; }
+.metro-row[hidden] { display: none; }
+.metro-row input { accent-color: var(--ride); }
 .primary { grid-column: 1 / -1; padding: 11px; border-radius: 11px; background: var(--accent); color: var(--on-accent); font-weight: 650; }
 .primary:hover { filter: brightness(1.08); }
 .suggest { position: absolute; z-index: 5; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none; background: var(--glass); border: 1px solid var(--glass-line); border-radius: 11px; box-shadow: var(--shadow); -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); display: none; max-height: 260px; overflow: auto; }

@@ -82,7 +82,7 @@ def resolve(text: str, what: str) -> tuple[tuple[float, float], str]:
         return (lat, lng), f"{lat:.5f}, {lng:.5f}"
     hits = STATE["places"].search(text, 1)
     if not hits:
-        raise HTTPException(404, f"No bus stop matches {what} '{text}'. Try /api/places?q=...")
+        raise HTTPException(404, f"No bus stop or metro station matches {what} '{text}'. Try /api/places?q=...")
     return (hits[0]["lat"], hits[0]["lng"]), hits[0]["name"]
 
 
@@ -115,9 +115,12 @@ async def lifespan(app: FastAPI):
     model = TravelTimeModel.load(net)
     planner = Planner(net, model)
     planner.plan((28.6674, 77.2297), (28.5483, 77.2563), to_epoch(now_ist()))   # compile the search once, before the first visitor
+    if planner.metro:
+        planner.plan((28.6674, 77.2297), (28.5483, 77.2563), to_epoch(now_ist()), metro=True)
+    STATE["stop_index"] = {sid: i for i, sid in enumerate(net.stop_id)}
     STATE.update(net=net, model=model, planner=planner,
-                 places=Places(net, np.diff(planner.sp_off)), segments=build_segments(net))
-    for name in ("backtest.json", "match_stats.json", "reduce_stats.json", "planner_summary.json"):
+                 places=Places(net, np.diff(planner.sp_off), planner.metro), segments=build_segments(net))
+    for name in ("backtest.json", "match_stats.json", "reduce_stats.json", "planner_summary.json", "metro_summary.json"):
         path = ART / name
         STATE[name] = json.loads(path.read_text()) if path.exists() else None
     # Live feed: only with a key in .env and the fitted look-ahead weights; otherwise every answer is "typical day".
@@ -147,6 +150,7 @@ def journeys(
     depart: str = Query("now", description="'now', 'YYYY-MM-DDTHH:MM', or 'HH:MM' together with day", examples=["08:30"]),
     day: str | None = Query(None, description="with an HH:MM depart: weekday, saturday or sunday (a typical day of that kind)"),
     options: int = Query(3, ge=1, le=5),
+    metro: bool = Query(False, description="also offer Delhi Metro rides (buses alone when false, which is what the accuracy figures describe)"),
 ):
     """Up to *options* journeys. Each lists the walk to the first stop, where to board, every route worth taking
     there (a rider takes whichever comes first), where to get off, any change, the walk to the destination,
@@ -157,15 +161,28 @@ def journeys(
     published timetable (*ride_timetable_min*). Waiting comes from how often buses were really seen.
 
     *mode* is "live" when the trip leaves within 10 minutes of now and the live feed is healthy: the estimate
-    is then adjusted by how buses ran in the last 20 minutes (*live* gives the figures). Otherwise "typical"."""
+    is then adjusted by how buses ran in the last 20 minutes (*live* gives the figures). Otherwise "typical".
+
+    With *metro=true* a leg can be a metro ride (*mode* "metro"): its time is the metro timetable's, its wait is
+    half the gap between trains, and the walks around it include getting into and out of the station.
+    *modes* in the answer says what was searched: "bus" or "bus+metro"."""
     origin, o_name = resolve(frm, "from")
     dest, d_name = resolve(to, "to")
     when = parse_depart(depart, day)
     svc: LiveService | None = STATE["live"]
     use_live = svc is not None and svc.usable() and abs(when - time.time()) <= 600      # live data only describes "about now"
-    res = STATE["planner"].plan(origin, dest, when, options, (svc.state.factors, blend.HORIZON_EDGES_S) if use_live else None)
+    res = STATE["planner"].plan(origin, dest, when, options, (svc.state.factors, blend.HORIZON_EDGES_S) if use_live else None,
+                                metro=metro)
     res["origin"]["name"], res["destination"]["name"] = o_name, d_name
     if use_live:
+        # At each boarding stop: the buses of the suggested routes that are on their way to it right now.
+        index = STATE["stop_index"]
+        for o in res["options"]:
+            for leg in o["legs"]:
+                if leg["mode"] == "bus" and leg["board"]["id"] in index:
+                    routes = {l["route"] for l in leg["lines"]}
+                    coming = [b for b in svc.state.next_buses([index[leg["board"]["id"]]], limit=40) if b["route"] in routes]
+                    leg["next_buses"] = [{k: b[k] for k in ("route", "minutes", "stops_away")} for b in coming[:3]]
         res["live"] = {k: svc.state.summary[k] for k in ("runs_last_20_min", "city_vs_usual_pct", "stretches_with_live_data", "buses_on_a_trip")}
     return res
 
@@ -248,6 +265,20 @@ def live_status():
     return svc.status() if svc else {"usable": False, "reason": "no live feed configured; answers use the typical-day model"}
 
 
+@app.get("/api/stops/next", summary="Buses on their way to a stop right now")
+def next_at_stop(stop: str = Query(..., description="'lat,lng' or part of a bus stop name", examples=["Nehru Place Terminal"]),
+                 limit: int = Query(8, ge=1, le=25)):
+    """Buses the live feed shows on a route that serves this stop and that have not reached it yet, soonest first.
+    *minutes* is the model's time for the road each bus still has to cover, at this hour, adjusted by how buses are
+    running right now. Stops with the same name on both sides of a road are answered together (within 150 m).
+    Only buses that can be followed along a route are listed, so an empty list does not mean no bus will come."""
+    (lat, lng), name = resolve(stop, "stop")
+    svc: LiveService | None = STATE["live"]
+    near, dist = STATE["planner"].stops_near(lat, lng, 150.0)
+    rows = svc.state.next_buses(near[dist <= 150.0] if len(near) else near, limit=limit) if svc else []
+    return {"stop": name, "as_of": hhmm_now(), "live": bool(svc and svc.usable()), "buses": rows}
+
+
 @app.get("/api/live/vehicles", summary="Where the buses are right now")
 def live_vehicles():
     """rows: [bus id, lat, lng, route, seconds since its last position, whether it is matched to a route trip]."""
@@ -267,6 +298,7 @@ def about():
         "network": {"stops": len(net.stop_id), "patterns": net.n_patterns, "stretches": net.n_segments,
                     "stretches_seen_by_gps": int((model.runs.n_key > 0).sum())},
         "planner": STATE.get("planner_summary.json"),
+        "metro": STATE.get("metro_summary.json") if STATE["planner"].metro else None,
         "backtest": STATE.get("backtest.json"),
     }
 
