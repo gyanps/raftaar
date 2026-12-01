@@ -26,6 +26,8 @@ document.body.classList.toggle('dark', state.dark);
 const map = new maplibregl.Map({ container: 'map', style: STYLE[state.dark ? 'dark' : 'light'], center: [77.209, 28.6139], zoom: 10.6,
   attributionControl: { compact: true } });
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+// A tab opened in the background starts with a small map; fill the window whenever its size changes.
+new ResizeObserver(() => map.resize()).observe(document.getElementById('map'));
 map.on('error', (e) => window.__errors?.push('map: ' + (e.error?.message || e.type)));
 window.__map = map;
 const pad = () => (innerWidth > 760 ? { left: 450, top: 60, right: 60, bottom: 60 } : { left: 30, top: 30, right: 30, bottom: innerHeight * 0.64 });
@@ -155,7 +157,7 @@ function fromLink() {
     const [h, m] = q.get('time').split(':').map(Number);
     $('tslider').value = h * 2 + (m >= 30 ? 1 : 0);
   }
-  if (q.get('metro') === '0') $('metro').checked = false;
+  if (q.get('metro') === '0') { $('metro').checked = false; goLabel(); }
   if (q.get('from') && q.get('to')) { $('from').value = q.get('from'); $('to').value = q.get('to'); plan(); }
   if (q.get('tab')) document.querySelector('.tabs [data-tab="' + q.get('tab') + '"]')?.click();
 }
@@ -164,12 +166,13 @@ function fromLink() {
 const place = (k) => (state.picked[k] ? state.picked[k].lat + ',' + state.picked[k].lng : $(k).value.trim());
 const when = (time) => ({ ...(state.day === 'now' ? { depart: 'now' } : { depart: time || $('time').value, day: state.day }),
   ...(!$('metroRow').hidden && $('metro').checked ? { metro: true } : {}) });
-$('metro').onchange = () => plan();
+const goLabel = () => { $('go').textContent = !$('metroRow').hidden && $('metro').checked ? 'Find journeys' : 'Find buses'; };
+$('metro').onchange = () => { goLabel(); plan(); };
 
 async function plan() {
   if (!$('from').value.trim() || !$('to').value.trim()) return;
   $('status').className = 'status';
-  $('status').textContent = 'Working out the buses…';
+  $('status').textContent = 'Working out the journey…';
   $('options').innerHTML = $('otherTimes').innerHTML = '';
   try {
     state.plan = await api('/api/journeys', { from: place('from'), to: place('to'), ...when() });
@@ -204,8 +207,8 @@ function renderOptions() {
     const pills = buses.map((l) => '<span class="pill"' + (l.mode === 'metro' ? ' style="background:' + esc(l.lines[0].colour) + '"' : '') + '>' + esc(l.lines[0].route) + '</span>' + (l.lines.length > 1 ? '<span class="pill more">+' + (l.lines.length - 1) + '</span>' : '')).join('<span class="arrow">›</span>') || '<span class="pill more">Walk</span>';
     const delay = o.traffic_delay_min >= 3
       ? '<span class="chip slow">+' + Math.round(o.traffic_delay_min) + ' min from traffic</span>'
-      : (o.buses ? '<span class="chip ok">roads clear</span>' : '');
-    const tt = o.buses ? '<span class="chip">timetable says ' + mins(o.timetable_duration_min) + '</span>' : '';
+      : (nBus ? '<span class="chip ok">roads clear</span>' : '');
+    const tt = nBus ? '<span class="chip">timetable says ' + mins(o.timetable_duration_min) + '</span>' : '';
     const metroStep = (l) => '<div class="step bus"><span class="ic" style="background:' + esc(l.lines[0].colour) + '">🚇</span><div>Board the <b>' + esc(l.lines[0].route) + '</b> at <b>' + esc(l.board.name) + '</b> around ' + l.board_at
       + '<small>Towards ' + l.lines.map((x) => esc(x.towards)).join(' or ') + ' · a train about every ' + Math.max(1, Math.round(60 / l.lines.reduce((s, x) => s + x.trains_per_hour, 0))) + ' min · wait ~' + mins(l.wait_min) + '</small>'
       + '<small>Ride ' + l.stops + ' stations, ' + l.distance_km + ' km: <b>' + mins(l.ride_min) + '</b> by the metro timetable, the same at every hour.</small>'
@@ -410,4 +413,4 @@ async function loadAccuracy() {
 }
 
 // The metro switch appears only when the metro timetable has been built into this copy.
-api('/api/about').then((a) => { $('metroRow').hidden = !a.metro; }).catch(() => {}).finally(fromLink);   // last, once everything above exists
+api('/api/about').then((a) => { $('metroRow').hidden = !a.metro; goLabel(); }).catch(() => {}).finally(fromLink);   // last, once everything above exists
